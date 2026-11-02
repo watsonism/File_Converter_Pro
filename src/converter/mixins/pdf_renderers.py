@@ -277,3 +277,25 @@ class PdfRenderers:
                 f"  {CSS}\n"
                 "</head>\n<body>\n" + "\n<hr>\n".join(pages_html) + "\n</body>\n</html>"
             )
+
+    def _pdf_to_png_pages(self, src, dst):
+        """
+        PDF -> PNG, one image per page at ~144 dpi (2x matrix).
+
+        The first page is written to dst; later pages are written next to it as
+        <stem>_page_<n>.png, matching the batch converter's naming.
+        """
+        import fitz
+
+        base = Path(dst)
+        written = 0
+        doc = fitz.open(src)
+        try:
+            for i, page in enumerate(doc, 1):
+                pix = page.get_pixmap(matrix=fitz.Matrix(2, 2))
+                target = str(base) if i == 1 else str(base.with_name(f"{base.stem}_page_{i}.png"))
+                pix.save(target)
+                written += 1
+        finally:
+            doc.close()
+        return written > 0

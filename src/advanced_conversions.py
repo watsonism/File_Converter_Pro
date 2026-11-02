@@ -471,6 +471,7 @@ class AdvancedConversionsDialog(TranslationMixin, QDialog):
                     ("📝 Markdown → HTML", "markdown_to_html", [".md", ".markdown"]),
                     ("🌐 HTML → PDF", "html_to_pdf", [".html", ".htm"]),
                     ("🌐 PDF → HTML", "pdf_to_html", [".pdf"]),
+                    ("🖼️ PDF → PNG", "pdf_to_png", [".pdf"]),
                 ],
             ),
             (
