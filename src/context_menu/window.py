@@ -6,9 +6,9 @@ Launched via:
     FileConverterPro.exe --context-menu --files "path1" "path2" ...  --conversion-type [type]
 """
 
+import json
 import os
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -30,56 +30,95 @@ from context_menu.formats import CONVERSION_MAP, LABELS, MERGE_DISPATCH
 from qss_helpers import _load_qss
 from utils import SRC_DIR
 
-_COLLECT_MIN_SEC = 2.0
-_COLLECT_STABLE_SEC = 0.5
-_COLLECT_MAX_SEC = 8.0
-_COLLECT_POLL_SEC = 0.05
-_COLLECT_EPOCH_SEC = 15.0
+# Windows starts one process per selected file (the verb passes a single %1).
+# The first process becomes the batch collector and listens on a local socket;
+# later processes hand their path over and exit. The collector keeps listening
+# while paths keep arriving, then converts the whole batch in one window.
+_BATCH_SERVER_NAME = "FileConverterPro_ContextBatch"
+_BATCH_IDLE_MS = 2000  # stop collecting after this long with no new file
+_BATCH_MAX_MS = 30000  # hard cap on one collection window
+_BATCH_HANDOFF_TRIES = 5
 
 
-def _collect_staged_files(conversion_type: str, single_file: str) -> list[str]:
-    """
-    Windows spawns one process per selected file for context menu commands.
-    """
-    epoch = int(time.time() / _COLLECT_EPOCH_SEC)
-    key = f"fcp_{conversion_type}_{epoch}"
-    staging = os.path.join(tempfile.gettempdir(), f"{key}.txt")
-    lock = os.path.join(tempfile.gettempdir(), f"{key}.lock")
+def _send_to_batch_collector(path: str) -> bool:
+    """Hand one path to a running collector. False if none is listening."""
+    from PySide6.QtNetwork import QLocalSocket
 
-    with open(staging, "a", encoding="utf-8") as fh:
-        fh.write(single_file + "\n")
+    sock = QLocalSocket()
+    sock.connectToServer(_BATCH_SERVER_NAME)
+    if not sock.waitForConnected(500):
+        return False
+    sock.write((json.dumps({"path": path}) + "\n").encode("utf-8"))
+    sock.flush()
+    sock.waitForBytesWritten(2000)
+    sock.disconnectFromServer()
+    return True
 
-    time.sleep(_COLLECT_MIN_SEC)
 
-    deadline = time.time() + (_COLLECT_MAX_SEC - _COLLECT_MIN_SEC)
-    last_size = -1
-    stable_since = time.time()
+def _run_batch_collector(server, first_path: str) -> list[str]:
+    """Listen for hand-offs until the batch goes idle (or the cap is hit)."""
+    from PySide6.QtCore import QEventLoop
 
-    while time.time() < deadline:
-        time.sleep(_COLLECT_POLL_SEC)
-        try:
-            size = os.path.getsize(staging)
-        except OSError:
-            size = last_size
-        if size != last_size:
-            last_size = size
-            stable_since = time.time()
-        elif time.time() - stable_since >= _COLLECT_STABLE_SEC:
-            break
+    files = [first_path]
+    pending: dict = {}
+    loop = QEventLoop()
 
-    try:
-        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        os.close(fd)
-    except FileExistsError:
-        return []
+    idle = QTimer()
+    idle.setSingleShot(True)
+    idle.timeout.connect(loop.quit)
+    cap = QTimer()
+    cap.setSingleShot(True)
+    cap.timeout.connect(loop.quit)
 
-    time.sleep(0.2)
+    def _take(sock) -> None:
+        key = id(sock)
+        buf = pending.get(key, b"") + bytes(sock.readAll())
+        *complete, rest = buf.split(b"\n")
+        pending[key] = rest
+        for line in complete:
+            try:
+                path = json.loads(line.decode("utf-8"))["path"]
+            except Exception:
+                continue
+            idle.start(_BATCH_IDLE_MS)
+            if isinstance(path, str) and os.path.isfile(path) and path not in files:
+                files.append(path)
 
-    try:
-        with open(staging, "r", encoding="utf-8") as fh:
-            return [line.strip() for line in fh if line.strip() and os.path.isfile(line.strip())]
-    except Exception:
-        return [single_file]
+    def _on_connection() -> None:
+        while server.hasPendingConnections():
+            sock = server.nextPendingConnection()
+            sock.readyRead.connect(lambda s=sock: _take(s))
+            sock.disconnected.connect(lambda s=sock: _on_disconnected(s))
+
+    def _on_disconnected(sock) -> None:
+        _take(sock)
+        pending.pop(id(sock), None)
+        sock.deleteLater()
+
+    server.newConnection.connect(_on_connection)
+    idle.start(_BATCH_IDLE_MS)
+    cap.start(_BATCH_MAX_MS)
+    loop.exec()
+    server.close()
+    return files
+
+
+def _claim_batch(path: str) -> list[str] | None:
+    """Return the batch if this process collects it; None if the path was handed off."""
+    from PySide6.QtNetwork import QLocalServer
+
+    for attempt in range(_BATCH_HANDOFF_TRIES):
+        if _send_to_batch_collector(path):
+            return None
+        server = QLocalServer()
+        if attempt == _BATCH_HANDOFF_TRIES - 1:
+            # Last try: a stale socket file (left by a crashed collector) may block listen().
+            QLocalServer.removeServer(_BATCH_SERVER_NAME)
+        if server.listen(_BATCH_SERVER_NAME):
+            return _run_batch_collector(server, path)
+        time.sleep(0.1)
+    # Could not hand off or listen: convert this file on its own rather than drop it.
+    return [path]
 
 
 AUTO_CLOSE_DELAY_MS = 1800
@@ -677,13 +716,13 @@ class QuickConvertWindow(QWidget):
 def run_context_menu(files: list, conversion_type: str | None = None) -> None:
     """Called from main.py when --context-menu flag is detected."""
 
+    app = QApplication.instance() or QApplication(sys.argv)
+
     if conversion_type and len(files) == 1:
-        collected = _collect_staged_files(conversion_type, files[0])
-        if not collected:
+        collected = _claim_batch(files[0])
+        if collected is None:
             sys.exit(0)
         files = collected
-
-    app = QApplication.instance() or QApplication(sys.argv)
     win = QuickConvertWindow(files, conversion_type=conversion_type)
     win.show()
 
