@@ -471,6 +471,7 @@ CONVERSION_MAP: dict = {
     "pdf": [
         "pdf_to_docx",
         "pdf_to_html",
+        "pdf_to_png",
         "merge_pdf_none",
         "merge_pdf_alpha_asc",
         "merge_pdf_alpha_desc",
@@ -604,6 +605,7 @@ LABELS: dict = {
     "markdown_to_html": "Markdown → HTML",
     "html_to_pdf": "HTML → PDF",
     "pdf_to_html": "PDF → HTML",
+    "pdf_to_png": "PDF → PNG",
     "epub_to_pdf": "EPUB → PDF",
     "odt_to_docx": "ODT → DOCX",
     "ods_to_xlsx": "ODS → XLSX",

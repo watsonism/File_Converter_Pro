@@ -336,6 +336,7 @@ class SystemNotifier:
             "markdown_to_html": "Markdown → HTML",
             "html_to_pdf": "HTML → PDF",
             "pdf_to_html": "PDF → HTML",
+            "pdf_to_png": "PDF → PNG",
             "epub_to_pdf": "EPUB → PDF",
             "odt_to_docx": "ODT → DOCX",
             "ods_to_xlsx": "ODS → XLSX",
